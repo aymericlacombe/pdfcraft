@@ -364,11 +364,13 @@ impl Session {
     }
 }
 
-/// Export a PDF ▸ Word, PowerPoint, HTML or RTF.
+/// Export a PDF ▸ Word, PowerPoint, Excel, HTML or RTF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OfficeFormat {
     Docx,
     Pptx,
+    /// An Excel workbook: the detected tables as cell grids, the other paragraphs as rows.
+    Xlsx,
     Html,
     /// CSS-free HTML that preserves text and inline images but drops colours and layout styling.
     HtmlSimple,
@@ -381,6 +383,7 @@ impl OfficeFormat {
         match self {
             OfficeFormat::Docx => "docx",
             OfficeFormat::Pptx => "pptx",
+            OfficeFormat::Xlsx => "xlsx",
             OfficeFormat::Html => "html",
             OfficeFormat::HtmlSimple => "html",
             OfficeFormat::Rtf => "rtf",
@@ -392,6 +395,7 @@ impl OfficeFormat {
         match ext.to_ascii_lowercase().as_str() {
             "docx" => Some(OfficeFormat::Docx),
             "pptx" => Some(OfficeFormat::Pptx),
+            "xlsx" => Some(OfficeFormat::Xlsx),
             "html" | "htm" => Some(OfficeFormat::Html),
             "rtf" => Some(OfficeFormat::Rtf),
             "md" | "markdown" => Some(OfficeFormat::Markdown),
@@ -400,7 +404,7 @@ impl OfficeFormat {
     }
 }
 
-/// A Word, PowerPoint, HTML, RTF or Markdown export ([`crate::Document::export_office_checked`]).
+/// A Word, PowerPoint, Excel, HTML, RTF or Markdown export ([`crate::Document::export_office_checked`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OfficeExport {
     /// The exported file.
@@ -543,14 +547,17 @@ impl crate::Document {
     /// [`Self::export_office`], and the pages whose text it had to leave out
     /// ([`OfficeExport::truncated_pages`]).
     pub fn export_office_checked(&self, format: OfficeFormat) -> OfficeExport {
-        // Markdown leaves pictures out.
-        let (pages, mut truncated_pages) = self.export_pages_checked(!matches!(format, OfficeFormat::Markdown), MAX_EXPORT_IMAGE_BYTES);
+        // Markdown and Excel leave pictures out.
+        let (pages, mut truncated_pages) =
+            self.export_pages_checked(!matches!(format, OfficeFormat::Markdown | OfficeFormat::Xlsx), MAX_EXPORT_IMAGE_BYTES);
         let title = self.info.title.clone().unwrap_or_else(|| self.name.trim_end_matches(".pdf").to_string());
-        // Word and HTML name the document's language (`/Lang`), so spelling is checked in it.
+        // Word and HTML name the document's language (`/Lang`), so spelling is checked in it;
+        // Excel reads a comma between digits by it.
         let language = self.initial_view().language;
         let bytes = match format {
             OfficeFormat::Docx => pdfcraft_export::docx_with_language(&pages, &title, language.as_deref()),
             OfficeFormat::Pptx => pdfcraft_export::pptx(&pages, &title),
+            OfficeFormat::Xlsx => pdfcraft_export::xlsx_with_language(&pages, &title, language.as_deref()),
             OfficeFormat::Html => pdfcraft_export::html_with_language(&pages, &title, language.as_deref()).into_bytes(),
             OfficeFormat::HtmlSimple => pdfcraft_export::html_simple_with_language(&pages, &title, language.as_deref()).into_bytes(),
             OfficeFormat::Rtf => {

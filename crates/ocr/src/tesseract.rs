@@ -92,7 +92,33 @@ fn locate(configured: Option<std::ffi::OsString>, search: impl FnOnce() -> Optio
 /// directory, which is neither stable nor a safe place to find a program. Also named by
 /// `ocr_status` (the engine reports where it would look, without probing).
 pub fn path_search() -> Option<PathBuf> {
-    path_search_in(std::env::split_paths(&std::env::var_os("PATH")?))
+    let path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
+    path_search_in(bundled_dir().into_iter().chain(path).chain(install_dirs()))
+}
+
+/// A copy of Tesseract carried with a portable PdfCraft: the `Tesseract-OCR` folder next to the
+/// program, searched first so the copy set up with the program (and its language data) is the
+/// one used.
+fn bundled_dir() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    Some(program.parent()?.join("Tesseract-OCR"))
+}
+
+/// Where the Windows installers put Tesseract when they leave the PATH alone: the machine-wide
+/// Program Files folders, then a per-user install. Searched after the PATH.
+fn install_dirs() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
+            .iter()
+            .filter_map(|var| std::env::var_os(var).map(|d| PathBuf::from(d).join("Tesseract-OCR")))
+            .chain(std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs").join("Tesseract-OCR")))
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
 }
 
 /// [`path_search`] over an explicit directory list (so tests can pass one).

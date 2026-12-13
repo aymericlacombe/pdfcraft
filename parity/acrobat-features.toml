@@ -7324,11 +7324,14 @@ title = "Export to Excel (.xlsx) with table detection"
 area = "J"
 tier = "P1"
 milestone = "M10"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["export.xlsx"]
+tools = ["doc_export_office"]
+evidence = ["crates/export/src/tests.rs::a_detected_table_becomes_a_grid_of_cells_in_excel",
+    "crates/export/src/tests.rs::a_table_carried_onto_the_next_page_keeps_one_header_in_excel",
+    "crates/export/src/as_xlsx.rs::numbers_keep_how_they_were_written",
+    "crates/export/src/as_xlsx.rs::ambiguous_or_coded_text_stays_text"]
+notes = "File ▸ Export to Excel… and doc_export_office with an .xlsx path write one worksheet named after the document, a row per line of text: the columns are where the document's lines leave the same gaps (a table's columns, found across all pages), a cell cut at the word space nearest a column edge, a title above a table or a note below it kept whole in one cell, bold cells bold, no merged cells. Text that reads as a number is stored as one in the format it was shown in (thousands, two decimals, a percent, euros); a comma between digits is read by the document's /Lang and left as text where it could be read two ways (1,250 with no language); leading zeros, times and dates stay text. Page number lines are left out, and a table header repeated at the top of later pages is written once, unless a heading on the new page starts a list of its own. Missing: one sheet per page or per table, images, dates as date values, cell borders and colours, and conversion settings."
 
 [[feature]]
 id = "create.export-pptx"

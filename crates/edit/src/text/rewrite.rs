@@ -1308,7 +1308,29 @@ pub(crate) fn reveal_ops(block: &TextBlock, lines: &[TextLine], style: &BlockSty
         let back = Matrix(ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph is drawn in a space it can't be covered in".into()))?;
         ops.push(Op::new("q", vec![]));
         ops.push(Op::new("rg", colour.map(n).to_vec()));
-        for rect in block.lines.iter().filter_map(|i| lines.get(*i)).map(|l| cover_box(l.rect, style.cover_between)) {
+        // A whole paragraph drawn again covers each row from its first word to its last, a little
+        // wider: scanned ink between and around recognised word boxes would show through.
+        let rects: Vec<[f64; 4]> = if style.changed_words_only {
+            block.lines.iter().filter_map(|i| lines.get(*i)).map(|l| cover_box(l.rect, style.cover_between)).collect()
+        } else {
+            block
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    row.iter()
+                        .filter_map(|i| lines.get(*i))
+                        .map(|l| l.rect)
+                        .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+                })
+                .map(|r| {
+                    let r = cover_box(r, style.cover_between);
+                    let more = ((r[3] - r[1]).abs() * 0.2).clamp(0.5, 3.0);
+                    let [left, right] = style.cover_between.unwrap_or([f64::NEG_INFINITY, f64::INFINITY]);
+                    [(r[0] - more).max(left.min(r[0])), r[1], (r[2] + more).min(right.max(r[2])), r[3]]
+                })
+                .collect()
+        };
+        for rect in rects {
             let corners = [[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]];
             for (i, [x, y]) in corners.into_iter().enumerate() {
                 let (x, y) = back.apply(x, y);

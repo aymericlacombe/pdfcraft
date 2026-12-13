@@ -1741,3 +1741,68 @@ fn checked_rtf_reports_omitted_pictures_once_per_page_without_dropping_text() {
     assert!(output.contains("Surviving last-page text"));
     assert_eq!(output, crate::rtf_with_title(&pages, "Partial"));
 }
+
+/// The cells of an Excel workbook's first sheet, read back through craft-xlsx: (row, column,
+/// value) in reading order, and the merged ranges.
+fn xlsx_cells(bytes: &[u8]) -> (Vec<(u32, u32, craft_xlsx::Value)>, Vec<craft_xlsx::Range>) {
+    let mut package = craft_xlsx::Package::open(bytes, &craft_xlsx::Limits::default()).unwrap();
+    let workbook = package.workbook().unwrap();
+    let strings = package.shared_strings().unwrap();
+    let mut cells = Vec::new();
+    let part = package
+        .sheet(&workbook.sheets[0], |row| {
+            cells.extend(row.cells.iter().map(|c| (c.at.row, c.at.col, c.value.resolve(&strings, workbook.date_1904))));
+            Ok(())
+        })
+        .unwrap();
+    (cells, part.merges)
+}
+
+#[test]
+fn a_detected_table_becomes_a_grid_of_cells_in_excel() {
+    let p = table_page();
+    let (cells, merges) = xlsx_cells(&xlsx(std::slice::from_ref(&p), "Bill"));
+    let at = |text: &str| cells.iter().find(|(_, _, v)| *v == craft_xlsx::Value::text(text)).map(|(r, c, _)| (*r, *c));
+    // The header's cells sit side by side on one row, and each value under its header.
+    let (meter, unit, kwh) = (at("Meter").unwrap(), at("Unit").unwrap(), at("kWh").unwrap());
+    assert!(meter.0 == unit.0 && unit.1 > meter.1, "{cells:?}");
+    assert!(kwh.1 == unit.1 && kwh.0 > unit.0, "{cells:?}");
+    // A reading is a number in the reading column, not text.
+    let reading = cells.iter().find(|(_, _, v)| matches!(v, craft_xlsx::Value::Number(_))).unwrap();
+    assert_eq!(reading.2, craft_xlsx::Value::Number(37414.0));
+    assert!(reading.1 > unit.1);
+    // Totals starts its row in the first column, below the readings; no cell is merged, so the
+    // grid sorts and filters.
+    let totals = at("Totals").unwrap();
+    assert!(totals.1 == meter.1 && totals.0 > kwh.0, "{cells:?}");
+    assert!(merges.is_empty(), "{merges:?}");
+    // The paragraph after the table is kept below it, whole, in one cell.
+    let notes = cells.iter().find(|(_, _, v)| matches!(v, craft_xlsx::Value::Text(t) if t.starts_with("Notes follow"))).unwrap();
+    assert!(notes.0 > totals.0, "{cells:?}");
+}
+
+#[test]
+fn a_table_carried_onto_the_next_page_keeps_one_header_in_excel() {
+    let count = |cells: &[(u32, u32, craft_xlsx::Value)], text: &str| cells.iter().filter(|(_, _, v)| *v == craft_xlsx::Value::text(text)).count();
+    // The same table on the next page continues the first: its repeated header is left out.
+    let (cells, _) = xlsx_cells(&xlsx(&[table_page(), table_page()], "Bill"));
+    assert_eq!((count(&cells, "Meter"), count(&cells, "kWh")), (1, 2), "{cells:?}");
+
+    // A heading above it on the new page starts a list of its own, which keeps its header.
+    let mut titled = table_page();
+    titled.blocks.insert(
+        0,
+        Block {
+            text: "Second site".into(),
+            rect: [72.0, 690.0, 200.0, 704.0],
+            size: 14.0,
+            bold: true,
+            italic: false,
+            color: [0.0; 3],
+            rotation: 0.0,
+            space_around: [false; 2],
+        },
+    );
+    let (cells, _) = xlsx_cells(&xlsx(&[table_page(), titled], "Bill"));
+    assert_eq!((count(&cells, "Meter"), count(&cells, "kWh")), (2, 2), "{cells:?}");
+}

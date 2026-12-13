@@ -19,21 +19,133 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
             if style.cover.is_none()
                 && let Some(info) = info.pages.get(page)
                 && let Some(b) = editor.text_blocks(page).ok().and_then(|b| b.get(block).filter(|b| b.invisible).cloned())
-                && let Some((paper, ink)) = guard(|| scan_colours::sample(&editor.cos, info, page, &b)).ok().flatten()
+                && let Some(look) = guard(|| scan_colours::sample(&editor.cos, info, page, &b)).ok().flatten()
             {
-                style.cover = Some(paper);
-                style.color = style.color.or(Some(ink));
-                // A text edit alone leaves the words it doesn't change as the scan shows them.
-                style.changed_words_only = plain;
+                style.cover = Some(look.paper);
+                style.color = style.color.or(Some(look.ink));
                 // Nothing to redraw: leave undo history and the dirty flag alone.
                 if plain && b.same_words(&text) {
                     return None;
                 }
+                if plain && b.rotation.abs() < 1.0 {
+                    match_scanned_text(editor, page, block, &text, &b, look.bold, &mut style);
+                } else {
+                    // A text edit alone leaves the words it doesn't change as the scan shows them.
+                    style.changed_words_only = plain;
+                }
             }
             Edit::EditTextBlock { page, block, text, style }
         }
+        // A recognized line over a scan is only invisible text: moving it alone would leave the
+        // scanned words where they are and shift what search and selection find. Lift it from the
+        // scan first, as a plain rewrite of the same words drawn like the scan, then move it, as
+        // one undo step.
+        Edit::MoveObjects { page, objects, offset } => {
+            let mut edits = Vec::new();
+            if let Some(info) = info.pages.get(page)
+                && let Ok(blocks) = editor.text_blocks(page).map(|b| b.to_vec())
+            {
+                for target in objects.iter().filter(|o| o.kind == pdfcraft_edit::ObjectKind::Text) {
+                    let Some(b) = blocks.get(target.index).filter(|b| b.invisible && b.rotation.abs() < 1.0) else { continue };
+                    let Some(look) = guard(|| scan_colours::sample(&editor.cos, info, page, b)).ok().flatten() else { continue };
+                    let mut style = pdfcraft_edit::BlockStyle { cover: Some(look.paper), color: Some(look.ink), ..Default::default() };
+                    match_scanned_text(editor, page, target.index, &b.editor_text, b, look.bold, &mut style);
+                    edits.push(Edit::EditTextBlock { page, block: target.index, text: b.editor_text.clone(), style });
+                }
+            }
+            if edits.is_empty() {
+                Edit::MoveObjects { page, objects, offset }
+            } else {
+                let label = if objects.len() == 1 { "Move object" } else { "Move objects" };
+                edits.push(Edit::MoveObjects { page, objects, offset });
+                Edit::Batch { label: label.to_owned(), edits }
+            }
+        }
         other => other,
     })
+}
+
+/// A plain rewrite of scanned text, set to look like the scan around it: the whole paragraph is
+/// drawn again in one font, bold when the scan is, at the size that gives the old words the width
+/// they have on the scan (an OCR word box is a loose guess at the size, and words drawn at
+/// different sizes or over unchanged scanned words show the edit), and a one-line rewrite that
+/// comes out wider than the old line is narrowed (down to 60 %) so it doesn't run over what
+/// follows it.
+fn match_scanned_text(
+    editor: &crate::history::Editor,
+    page: usize,
+    block: usize,
+    text: &str,
+    b: &pdfcraft_edit::text::TextBlock,
+    bold: bool,
+    style: &mut pdfcraft_edit::BlockStyle,
+) {
+    style.changed_words_only = false;
+    style.bold = Some(bold);
+    // The OCR words are stretched to their boxes: drop that stretch, measured or drawn.
+    style.scale = Some(100.0);
+    let width_of = |text: &str, style: &pdfcraft_edit::BlockStyle| {
+        let mut trial = style.clone();
+        trial.width = Some(10_000.0);
+        guard(|| pdfcraft_edit::text::text_edit_layout(&editor.cos, page, block, text, &trial).ok())
+            .ok()
+            .flatten()
+            .and_then(|l| l.draft_rect)
+            .map(|r| (r[2] - r[0]).abs())
+            .filter(|w| w.is_finite() && *w > 0.0)
+    };
+    // The first row's words and how wide the scan shows them.
+    let (row_text, row_width) = if b.rows.len() <= 1 {
+        (b.text.clone(), (b.rect[2] - b.rect[0]).abs())
+    } else {
+        let Ok(lines) = guard(|| pdfcraft_edit::text::text_lines(&editor.cos, page)).map(|l| l.unwrap_or_default()) else {
+            return;
+        };
+        let row: Vec<_> = b.rows[0].iter().filter_map(|i| lines.get(*i)).collect();
+        let text = row.iter().map(|l| l.text.trim()).collect::<Vec<_>>().join(" ");
+        let left = row.iter().map(|l| l.rect[0].min(l.rect[2])).fold(f64::INFINITY, f64::min);
+        let right = row.iter().map(|l| l.rect[0].max(l.rect[2])).fold(f64::NEG_INFINITY, f64::max);
+        (text, right - left)
+    };
+    if !(row_width > 0.0) || row_text.trim().is_empty() {
+        return;
+    }
+    // The size Helvetica would need to be as wide as the scanned words.
+    let face = if bold { pdfcraft_fonts::Std14::HelveticaBold } else { pdfcraft_fonts::Std14::Helvetica };
+    let em = face.text_width(row_text.trim(), 1.0);
+    if !(em > 0.0) {
+        return;
+    }
+    let mut size = (row_width / em).clamp(b.size * 0.5, b.size * 1.5);
+    style.size = Some(size);
+    // OCR words keep a text matrix stretched to their boxes, which the rewrite inherits: measure
+    // how much it stretches the old words, and scale that back so the letters keep their shape.
+    let Some(stretched) = width_of(&row_text, style) else {
+        return;
+    };
+    let stretch = (stretched / row_width).clamp(0.2, 5.0);
+    let mut horizontal = 1.0;
+    let mut wide = None;
+    if b.rows.len() <= 1 && !text.contains('\n') {
+        let old_width = (b.rect[2] - b.rect[0]).abs();
+        if let Some(measured) = width_of(text, style) {
+            let natural = measured / stretch;
+            // Narrow a longer line to the old width: down to 60 %, then a smaller size (down to
+            // 80 %) for what is left, so it doesn't run over what follows it.
+            let fit = (old_width / natural).min(1.0).max(0.48);
+            let smaller = if fit < 0.6 { (fit / 0.6).max(0.8) } else { 1.0 };
+            size *= smaller;
+            horizontal = fit / smaller;
+            wide = Some((old_width.max(natural * smaller * horizontal) * 1.05, old_width.max(measured * smaller) * 1.05));
+        }
+    }
+    style.size = Some(size);
+    let scale = (100.0 * horizontal / stretch).clamp(10.0, 1000.0);
+    style.scale = Some(scale);
+    // Line breaking measures the width before the horizontal scale: keep a line on one line.
+    if let Some((drawn, unscaled)) = wide {
+        style.width = Some((drawn * scale / 100.0).max(unscaled));
+    }
 }
 
 /// Whether the edit, or any edit inside a batch, deletes pages.

@@ -1,6 +1,7 @@
 //! Edit text on a scanned page: an OCR word is invisible text over the scan, so rewriting it must
 //! also hide the scanned word. The paper colour around the word becomes the cover drawn over it
-//! ([`pdfcraft_edit::BlockStyle::cover`]) and the colour of its ink becomes the new text's.
+//! ([`pdfcraft_edit::BlockStyle::cover`]), the colour of its ink becomes the new text's, and the
+//! width of its strokes says whether it was printed bold.
 
 use std::sync::Arc;
 
@@ -13,10 +14,23 @@ const SCALE: f32 = 3.0;
 const MAX_PIXELS: f32 = 4_000_000.0;
 /// How far around the word (points) the paper is read.
 const RING: f32 = 4.0;
+/// Stroke width, as a share of the font size, above which a scanned word reads as bold: a
+/// regular sans serif's stems are about 0.085 of its size, a bold one's about 0.14.
+const BOLD_STEM: f64 = 0.115;
+/// Ink runs a word must have before its stroke width is trusted.
+const MIN_RUNS: usize = 8;
 
-/// The paper and ink colours (RGB 0–1) of invisible paragraph `b` on `page`, or `None` when the
-/// paragraph is visible text or the page can't be read.
-pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b: &TextBlock) -> Option<([f64; 3], [f64; 3])> {
+/// What a scanned word looks like: its paper, its ink (RGB 0–1) and whether it is bold.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ScanLook {
+    pub paper: [f64; 3],
+    pub ink: [f64; 3],
+    pub bold: bool,
+}
+
+/// The paper and ink colours and the weight of invisible paragraph `b` on `page`, or `None` when
+/// the paragraph is visible text or the page can't be read.
+pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b: &TextBlock) -> Option<ScanLook> {
     if !b.invisible {
         return None;
     }
@@ -54,6 +68,10 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
     }
     let pad = ((y1 - y0) * 0.1).clamp(0.5, 2.0);
     let (mut paper, mut ink) = (Vec::new(), Vec::new());
+    // The word's pixels row by row (luma), for its stroke width once paper and ink are known.
+    let mut word_rows: Vec<Vec<f64>> = Vec::new();
+    let mut last_row = usize::MAX;
+    let luma = |c: &[f64; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
     for (i, px) in shot.rgba.as_chunks::<4>().0.iter().enumerate() {
         let (col, row) = (i % shot.width.max(1) as usize, i / shot.width.max(1) as usize);
         let x = (tx0 as f32 + col as f32 + 0.5) / scale;
@@ -61,11 +79,17 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
         let rgb = [px[0], px[1], px[2]].map(|c| f64::from(c) / 255.0);
         if x >= x0 && x <= x1 && y >= y0 && y <= y1 {
             ink.push(rgb);
+            if row != last_row {
+                word_rows.push(Vec::new());
+                last_row = row;
+            }
+            if let Some(r) = word_rows.last_mut() {
+                r.push(luma(&rgb));
+            }
         } else if x < x0 - pad || x > x1 + pad || y < y0 - pad || y > y1 + pad {
             paper.push(rgb);
         }
     }
-    let luma = |c: &[f64; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
     let by_luma = |a: &[f64; 3], b: &[f64; 3]| luma(a).total_cmp(&luma(b));
     paper.sort_by(by_luma);
     ink.sort_by(by_luma);
@@ -79,6 +103,34 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
         let sum = darkest.iter().fold([0.0; 3], |s, c| [s[0] + c[0], s[1] + c[1], s[2] + c[2]]);
         sum.map(|v| v / darkest.len() as f64)
     };
-    let ink = if luma(&paper) - luma(&ink) < 0.25 { [0.0; 3] } else { ink };
-    Some((paper, ink))
+    let contrast = luma(&paper) - luma(&ink);
+    let ink = if contrast < 0.25 { [0.0; 3] } else { ink };
+    let bold = contrast >= 0.25
+        && stem_width(&word_rows, (luma(&paper) + luma(&ink)) / 2.0).is_some_and(|px| {
+            let points = px / f64::from(scale);
+            b.size > 0.0 && points / b.size > BOLD_STEM
+        });
+    Some(ScanLook { paper, ink, bold })
+}
+
+/// The typical width, in pixels, of a word's strokes: the median length of the runs of dark
+/// pixels across its rows (most cross a letter's upright stems), or `None` with too few runs.
+fn stem_width(rows: &[Vec<f64>], threshold: f64) -> Option<f64> {
+    let mut runs: Vec<usize> = Vec::new();
+    for row in rows {
+        let mut run = 0usize;
+        for &l in row.iter().chain(std::iter::once(&f64::INFINITY)) {
+            if l < threshold {
+                run += 1;
+            } else if run > 0 {
+                runs.push(run);
+                run = 0;
+            }
+        }
+    }
+    if runs.len() < MIN_RUNS {
+        return None;
+    }
+    runs.sort_unstable();
+    runs.get(runs.len() / 2).map(|r| *r as f64)
 }

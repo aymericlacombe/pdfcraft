@@ -833,7 +833,7 @@ impl PdfCraftApp {
         });
     }
 
-    /// Export a PDF ▸ Word, HTML or RTF: ask where, then write.
+    /// Export a PDF ▸ Word, PowerPoint, Excel, HTML or RTF: ask where, then write.
     pub fn export_office_dialog(&mut self, ctx: &egui::Context, format: pdfcraft_engine::compare::OfficeFormat) {
         // What's typed in a form field is part of the document (#166).
         if !self.commit_form_typing(ctx) {
