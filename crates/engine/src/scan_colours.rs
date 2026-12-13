@@ -17,6 +17,9 @@ const RING: f32 = 4.0;
 /// Stroke width, as a share of the font size, above which a scanned word reads as bold: a
 /// regular sans serif's stems are about 0.085 of its size, a bold one's about 0.14.
 const BOLD_STEM: f64 = 0.115;
+/// Stroke width, as a share of the font size, beyond any type's stems: ink that solid is a block
+/// (a stamp, a highlight, a filled box), not letters, and says nothing about the weight.
+const SOLID_STEM: f64 = 0.4;
 /// Ink runs a word must have before its stroke width is trusted.
 const MIN_RUNS: usize = 8;
 
@@ -26,6 +29,10 @@ pub(crate) struct ScanLook {
     pub paper: [f64; 3],
     pub ink: [f64; 3],
     pub bold: bool,
+    /// The share of the box's height the ink spans, from its first inked row to its last: about
+    /// 1 when OCR boxed the words tightly, less when its boxes are loose and the size it guessed
+    /// from them too large. `None` without ink to measure.
+    pub fill: Option<f64>,
 }
 
 /// The paper and ink colours and the weight of invisible paragraph `b` on `page`, or `None` when
@@ -108,9 +115,22 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
     let bold = contrast >= 0.25
         && stem_width(&word_rows, (luma(&paper) + luma(&ink)) / 2.0).is_some_and(|px| {
             let points = px / f64::from(scale);
-            b.size > 0.0 && points / b.size > BOLD_STEM
+            b.size > 0.0 && points / b.size > BOLD_STEM && points / b.size < SOLID_STEM
         });
-    Some(ScanLook { paper, ink, bold })
+    let fill = (contrast >= 0.25).then(|| ink_fill(&word_rows, (luma(&paper) + luma(&ink)) / 2.0)).flatten();
+    Some(ScanLook { paper, ink, bold, fill })
+}
+
+/// The share of `rows` from the first with ink to the last (a row counts when at least 2 % of its
+/// pixels, and at least one, are darker than `threshold`), or `None` when no row has ink.
+fn ink_fill(rows: &[Vec<f64>], threshold: f64) -> Option<f64> {
+    let inked = |row: &Vec<f64>| {
+        let dark = row.iter().filter(|l| **l < threshold).count();
+        dark >= 1 && dark * 50 >= row.len()
+    };
+    let first = rows.iter().position(inked)?;
+    let last = rows.iter().rposition(inked)?;
+    Some((last + 1 - first) as f64 / rows.len() as f64)
 }
 
 /// The typical width, in pixels, of a word's strokes: the median length of the runs of dark

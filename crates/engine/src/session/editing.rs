@@ -27,10 +27,21 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
                 if plain && b.same_words(&text) {
                     return None;
                 }
-                if plain && b.rotation.abs() < 1.0 {
-                    match_scanned_text(editor, page, block, &text, &b, look.bold, &mut style);
+                // A text edit alone leaves the words it doesn't change as the scan shows them, and
+                // draws the new ones in their place. On a bold scan those would show in the wrong
+                // weight, where OCR misjudged the size at the wrong size, and a line that no longer
+                // fits would run over what follows it: then the whole line is drawn again to look
+                // like the scan and fit its place.
+                let mut whole = style.clone();
+                // Taking words out draws nothing new: the scan keeps the rest as it was.
+                let old_words: Vec<&str> = b.text.split_whitespace().collect();
+                let mut left = old_words.iter();
+                let only_deletes = text.split_whitespace().all(|w| left.any(|o| *o == w));
+                let redraw =
+                    plain && !only_deletes && b.rotation.abs() < 1.0 && match_scanned_text(editor, page, block, &text, &b, &look, &mut whole);
+                if plain && !only_deletes && b.rotation.abs() < 1.0 && (look.bold || redraw) {
+                    style = whole;
                 } else {
-                    // A text edit alone leaves the words it doesn't change as the scan shows them.
                     style.changed_words_only = plain;
                 }
             }
@@ -49,7 +60,7 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
                     let Some(b) = blocks.get(target.index).filter(|b| b.invisible && b.rotation.abs() < 1.0) else { continue };
                     let Some(look) = guard(|| scan_colours::sample(&editor.cos, info, page, b)).ok().flatten() else { continue };
                     let mut style = pdfcraft_edit::BlockStyle { cover: Some(look.paper), color: Some(look.ink), ..Default::default() };
-                    match_scanned_text(editor, page, target.index, &b.editor_text, b, look.bold, &mut style);
+                    match_scanned_text(editor, page, target.index, &b.editor_text, b, &look, &mut style);
                     edits.push(Edit::EditTextBlock { page, block: target.index, text: b.editor_text.clone(), style });
                 }
             }
@@ -70,16 +81,18 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
 /// they have on the scan (an OCR word box is a loose guess at the size, and words drawn at
 /// different sizes or over unchanged scanned words show the edit), and a one-line rewrite that
 /// comes out wider than the old line is narrowed (down to 60 %) so it doesn't run over what
-/// follows it.
+/// follows it. The answer is whether the line has to be drawn again whole rather than word by
+/// word: it had to be narrowed to fit, or OCR's guess at its size is not the size the scan shows.
 fn match_scanned_text(
     editor: &crate::history::Editor,
     page: usize,
     block: usize,
     text: &str,
     b: &pdfcraft_edit::text::TextBlock,
-    bold: bool,
+    look: &scan_colours::ScanLook,
     style: &mut pdfcraft_edit::BlockStyle,
-) {
+) -> bool {
+    let (bold, fill) = (look.bold, look.fill);
     style.changed_words_only = false;
     style.bold = Some(bold);
     // The OCR words are stretched to their boxes: drop that stretch, measured or drawn.
@@ -99,7 +112,7 @@ fn match_scanned_text(
         (b.text.clone(), (b.rect[2] - b.rect[0]).abs())
     } else {
         let Ok(lines) = guard(|| pdfcraft_edit::text::text_lines(&editor.cos, page)).map(|l| l.unwrap_or_default()) else {
-            return;
+            return false;
         };
         let row: Vec<_> = b.rows[0].iter().filter_map(|i| lines.get(*i)).collect();
         let text = row.iter().map(|l| l.text.trim()).collect::<Vec<_>>().join(" ");
@@ -107,24 +120,29 @@ fn match_scanned_text(
         let right = row.iter().map(|l| l.rect[0].max(l.rect[2])).fold(f64::NEG_INFINITY, f64::max);
         (text, right - left)
     };
-    if !(row_width > 0.0) || row_text.trim().is_empty() {
-        return;
+    if row_width.is_nan() || row_width <= 0.0 || row_text.trim().is_empty() {
+        return false;
     }
     // The size Helvetica would need to be as wide as the scanned words.
     let face = if bold { pdfcraft_fonts::Std14::HelveticaBold } else { pdfcraft_fonts::Std14::Helvetica };
     let em = face.text_width(row_text.trim(), 1.0);
-    if !(em > 0.0) {
-        return;
+    if em.is_nan() || em <= 0.0 {
+        return false;
     }
     let mut size = (row_width / em).clamp(b.size * 0.5, b.size * 1.5);
+    // Words drawn one by one take the size OCR guessed from their boxes: when the ink fills only
+    // part of those boxes, the guess is too large and they would come out larger than the words
+    // around them.
+    let guessed_wrong = fill.is_some_and(|f| f < 0.85);
     style.size = Some(size);
     // OCR words keep a text matrix stretched to their boxes, which the rewrite inherits: measure
     // how much it stretches the old words, and scale that back so the letters keep their shape.
     let Some(stretched) = width_of(&row_text, style) else {
-        return;
+        return false;
     };
     let stretch = (stretched / row_width).clamp(0.2, 5.0);
     let mut horizontal = 1.0;
+    let mut narrowed = false;
     let mut wide = None;
     if b.rows.len() <= 1 && !text.contains('\n') {
         let old_width = (b.rect[2] - b.rect[0]).abs();
@@ -132,7 +150,12 @@ fn match_scanned_text(
             let natural = measured / stretch;
             // Narrow a longer line to the old width: down to 60 %, then a smaller size (down to
             // 80 %) for what is left, so it doesn't run over what follows it.
-            let fit = (old_width / natural).min(1.0).max(0.48);
+            let fit = (old_width / natural).clamp(0.48, 1.0);
+            // Upstream's word-by-word edit squeezes a word a little longer than the one it
+            // replaces into its place; only a line clearly longer than the scan's (spacing typed
+            // twice aside) needs the whole line drawn again to fit.
+            let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            narrowed = width_of(&words, style).is_some_and(|w| old_width / (w / stretch) < 0.9);
             let smaller = if fit < 0.6 { (fit / 0.6).max(0.8) } else { 1.0 };
             size *= smaller;
             horizontal = fit / smaller;
@@ -146,6 +169,7 @@ fn match_scanned_text(
     if let Some((drawn, unscaled)) = wide {
         style.width = Some((drawn * scale / 100.0).max(unscaled));
     }
+    narrowed || guessed_wrong
 }
 
 /// Whether the edit, or any edit inside a batch, deletes pages.

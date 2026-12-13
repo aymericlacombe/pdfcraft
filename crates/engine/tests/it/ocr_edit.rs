@@ -128,9 +128,10 @@ fn ocr_words_group_into_phrases_that_edit_in_place() {
     assert!((blocks[1].rect[0] - john[0]).abs() < 1.0, "the new word starts where the old one did: {:?} vs {john:?}", blocks[1].rect);
 }
 
-/// Words added to an OCR phrase grow rightwards as one line, without wrapping onto the line below.
+/// Words added to an OCR phrase keep it one line in the scan's place: the whole line is drawn
+/// again, narrowed to the width the scan gave it, rather than running over what follows it.
 #[test]
-fn a_longer_ocr_phrase_grows_rightwards() {
+fn a_longer_ocr_phrase_stays_one_line_in_its_place() {
     let (mut s, id) = scanned_with(vec![
         scanned_word("Project", 20.0, 55.0, 70.0, 11.0),
         scanned_word("Lead", 59.0, 80.0, 70.0, 11.0),
@@ -138,8 +139,10 @@ fn a_longer_ocr_phrase_grows_rightwards() {
     ]);
     s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "Project Coordinator Lead".into(), style: Default::default() }).unwrap();
     let blocks = s.get(id).unwrap().text_blocks(0);
-    assert_eq!(blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["Project", "Coordinator Lead", "Testing"]);
-    assert_eq!(blocks[1].rows.len(), 1, "one line");
+    assert_eq!(blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["Project Coordinator Lead", "Testing"]);
+    assert_eq!(blocks[0].rows.len(), 1, "one line");
+    assert!(blocks[0].rect[2] < 80.0 + 2.0, "it ends about where Lead did: {:?}", blocks[0].rect);
+    assert!(blocks[1].invisible, "the line below is still the scan");
 }
 
 /// OCR words differ in size and are stretched to fit the scan: a rewritten phrase keeps each
@@ -367,31 +370,30 @@ fn a_slightly_longer_ocr_word_is_squeezed_into_its_place() {
     assert!((smithy.size - 11.0).abs() < 0.05, "squeezed across, not smaller: {}", smithy.size);
 }
 
-/// A replacement too wide to squeeze takes over the word it would run into, and no more.
+/// A replacement that makes the line clearly longer redraws the whole line narrowed to the scan's
+/// width, so no word runs into the next or past the line's end.
 #[test]
-fn a_longer_ocr_word_takes_over_the_word_it_would_run_into() {
+fn a_much_longer_ocr_word_redraws_the_line_within_its_width() {
     let (mut s, id) = scanned_with(vec![
         scanned_word("John", 20.0, 45.0, 70.0, 11.0),
         scanned_word("Smith", 49.0, 78.0, 70.0, 11.5),
         scanned_word("Jones", 82.0, 112.0, 70.0, 12.0),
         scanned_word("Brown", 118.5, 150.0, 70.0, 12.5),
     ]);
-    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "John Smithsons Jones Brown".into(), style: Default::default() }).unwrap();
+    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "John Smithsonsons Jones Brown".into(), style: Default::default() }).unwrap();
     let (scan, drawn) = scan_and_drawn(&s, id);
-    assert_eq!(scan, ["John", "Brown"], "the words it doesn't reach stay: {drawn:?}");
-    assert_eq!(drawn, ["Smithsons Jones"]);
-    let lines = s.get(id).unwrap().text_lines(0);
-    let brown = lines.iter().find(|l| l.text == "Brown").unwrap();
-    let jones = lines.iter().find(|l| l.text.ends_with("Jones")).unwrap();
-    assert!(jones.rect[2] <= brown.rect[0], "{:?} runs into {:?}", jones.rect, brown.rect);
+    assert_eq!((scan, drawn), (Vec::<String>::new(), vec!["John Smithsonsons Jones Brown".to_owned()]));
+    let block = s.get(id).unwrap().text_blocks(0).remove(0);
+    assert_eq!(block.rows.len(), 1, "one line");
+    assert!(block.rect[2] < 150.0 + 2.0, "it ends about where Brown did: {:?}", block.rect);
 }
 
-/// A word added with nothing to replace redraws a neighbour; the rest stay.
+/// A short word added with nothing to replace redraws a neighbour; the rest stay.
 #[test]
 fn an_added_ocr_word_redraws_only_a_neighbour() {
     let (mut s, id) = uneven_phrase();
-    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "John Smith Example again".into(), style: Default::default() }).unwrap();
-    assert_eq!(scan_and_drawn(&s, id), (vec!["John Smith".to_owned()], vec!["Example again".to_owned()]));
+    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "John Smith Example a".into(), style: Default::default() }).unwrap();
+    assert_eq!(scan_and_drawn(&s, id), (vec!["John Smith".to_owned()], vec!["Example a".to_owned()]));
 }
 
 /// Words OCR sized alike share a run in the text lines; they are still kept one by one.
@@ -817,4 +819,57 @@ fn a_soft_mask_selected_before_a_cm_stays_put_when_the_edit_is_lifted() {
         let ink = |s: &Session, id| word_pixels(s, id).iter().filter(|p| near(**p, INK)).count();
         assert_eq!(ink(&s, id), ink(&plain, plain_id), "{edit:?}: the mask does not hide the new text");
     }
+}
+
+/// As [`scanned_with`], with the word's ink as upright strokes `stem` pixels wide, `gap` apart:
+/// letters, as far as the stroke width is concerned.
+fn scanned_strokes(words: Vec<PlacedWord>, stem: u32, gap: u32) -> (Session, pdfcraft_engine::DocId) {
+    let (w, h) = (200u32, 100u32);
+    let mut rgba = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let inside = (WORD[0]..WORD[2]).contains(&x) && (WORD[1]..WORD[3]).contains(&y);
+            let ink = inside && (x - WORD[0]) % (stem + gap) < stem;
+            rgba.extend(if ink { INK } else { PAPER });
+            rgba.push(255);
+        }
+    }
+    let png = export::encode_png(w, h, &rgba).unwrap();
+    let mut s = Session::new();
+    let bytes = s.create_from_images(&[("scan.png".into(), png)]).unwrap();
+    let id = s.open("scan.pdf", None, bytes, None).unwrap();
+    s.apply(id, Edit::AddOcrText { page: 0, words }).unwrap();
+    (s, id)
+}
+
+/// On a scan printed bold, a changed word would show in the regular weight among bold ones: the
+/// whole line is drawn again, bold. On a regular scan only the changed word is.
+#[test]
+fn a_word_changed_on_a_bold_scan_redraws_its_line_bold() {
+    let words = || vec![scanned_word("John", 42.0, 66.0, 42.0, 18.0), scanned_word("Smith", 70.0, 98.0, 42.0, 18.0)];
+    let (mut s, id) = scanned_strokes(words(), 3, 3);
+    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "John Smyth".into(), style: Default::default() }).unwrap();
+    assert_eq!(scan_and_drawn(&s, id), (Vec::<String>::new(), vec!["John Smyth".to_owned()]));
+    assert!(s.get(id).unwrap().text_lines(0).iter().filter(|l| l.text.contains("Smyth")).all(|l| l.bold), "drawn bold");
+
+    let (mut s, id) = scanned_strokes(words(), 1, 4);
+    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "John Smyth".into(), style: Default::default() }).unwrap();
+    assert_eq!(scan_and_drawn(&s, id), (vec!["John".to_owned()], vec!["Smyth".to_owned()]));
+}
+
+/// Moving a recognised line over a scan moves the words the scan shows, not only the invisible
+/// text: the line is drawn at its new place and its old place shows paper, and one Undo puts the
+/// scan back as it was.
+#[test]
+fn moving_a_recognised_line_lifts_it_from_the_scan() {
+    let (mut s, id) = scanned_strokes(vec![scanned_word("John", 42.0, 66.0, 42.0, 18.0), scanned_word("Smith", 70.0, 98.0, 42.0, 18.0)], 2, 3);
+    let target = pdfcraft_engine::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Text, index: 0 };
+    s.apply(id, Edit::MoveObjects { page: 0, objects: vec![target], offset: [0.0, -30.0] }).unwrap();
+    let (scan, drawn) = scan_and_drawn(&s, id);
+    assert!(scan.is_empty() && drawn == ["John Smith"], "{scan:?} {drawn:?}");
+    let line = s.get(id).unwrap().text_blocks(0).remove(0);
+    assert!(line.rect[3] < f64::from(WORD[1]), "drawn below the scanned word: {:?}", line.rect);
+    assert!(paper_between(&s, id, 44, 96) > 0.9, "the old place is paper");
+    s.undo(id).unwrap();
+    assert_eq!(scan_and_drawn(&s, id), (vec!["John Smith".to_owned()], Vec::new()), "one undo step");
 }
