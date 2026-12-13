@@ -1,0 +1,61 @@
+name: Windows build (fork)
+
+# A personal build of this fork's branch for Windows x64: the program only, unsigned, put on a
+# prerelease of this fork so it can be downloaded. It does not touch the upstream workflows,
+# which only run in storytold/pdfcraft.
+
+on:
+  push:
+    branches: [corrections-aymeric]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-fork-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository != 'storytold/pdfcraft'
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      CRAFT_FONTS_DIR: ${{ github.workspace }}\craft-fonts
+      CRAFT_I18N_DIR: ${{ github.workspace }}\craft-i18n
+      CRAFT_I18N_REQUIRED: "1"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pdfcraft
+      - name: Read the translations revision
+        id: i18n
+        shell: bash
+        run: echo "rev=$(tr -d '[:space:]' < pdfcraft/craft-i18n.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-fonts
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          path: craft-fonts
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-i18n
+          ref: ${{ steps.i18n.outputs.rev }}
+          path: craft-i18n
+      - name: Build
+        working-directory: pdfcraft
+        run: cargo build --release --locked -p pdfcraft
+      - name: Publish the program
+        working-directory: pdfcraft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-${GITHUB_SHA::8}"
+          cp target/release/pdfcraft.exe pdfcraft.exe
+          sha256sum pdfcraft.exe > pdfcraft.exe.sha256
+          gh release create "$tag" pdfcraft.exe pdfcraft.exe.sha256 --repo "$GITHUB_REPOSITORY" \
+            --prerelease --target "$GITHUB_SHA" --title "Version Aymeric $tag" \
+            --notes "Build Windows x64 non signé de la branche corrections-aymeric ($GITHUB_SHA)."
