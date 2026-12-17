@@ -333,6 +333,48 @@ fn tesseract_engine(configured: Option<&str>) -> Option<Arc<dyn Recognizer>> {
     found
 }
 
+/// The document languages to offer: the built-in engine's ([`LANGUAGES`]) and those an
+/// installed Tesseract has the language data for, by their ISO codes, English names. Without
+/// an answer from Tesseract yet, only the built-in ones.
+pub fn offered_languages() -> Vec<(&'static str, &'static str)> {
+    let mut out: Vec<(&'static str, &'static str)> = LANGUAGES.to_vec();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
+        if let Probe::Known(Some(tesseract)) = tesseract_engine_now(configured.as_deref()) {
+            let installed: Vec<String> = tesseract.languages().into_iter().map(|(code, _)| code).collect();
+            for (iso, data) in pdfcraft_ocr::tesseract::LANGUAGE_CODES {
+                let name = pdfcraft_ocr::tesseract::LANGUAGE_NAMES.iter().find(|(k, _)| k == iso).map(|(_, n)| *n);
+                if let Some(name) = name
+                    && installed.iter().any(|c| c == data)
+                    && !out.iter().any(|(c, _)| c == iso)
+                {
+                    out.push((iso, name));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every document language PdfCraft knows: the built-in engine's and all Tesseract may read.
+pub fn offered_languages_all() -> &'static [(&'static str, &'static str)] {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pdfcraft_ocr::tesseract::LANGUAGE_NAMES
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        LANGUAGES
+    }
+}
+
+/// Whether `code` is a document language PdfCraft knows (one an engine may have the data for),
+/// so a saved or typed choice is kept even while Tesseract hasn't answered yet.
+pub fn known_language(code: &str) -> bool {
+    offered_languages_all().iter().any(|(c, _)| *c == code)
+}
+
 /// What the UI may know about the Tesseract probe without waiting for it.
 #[cfg(not(target_arch = "wasm32"))]
 enum Probe {

@@ -12,7 +12,7 @@ use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 use pdfcraft_engine::DocId;
-use pdfcraft_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode};
+use pdfcraft_engine::ocr::{EngineChoice, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode};
 
 use super::job_count::JobCount;
 // PLAN: assumed `crate::notices::{set_progress, end_progress, ProgressKey, ProgressNotice}` from pdf-chrome-w19 (free functions taking the app).
@@ -110,7 +110,7 @@ impl OcrDraft {
     /// Restore from the preferences JSON (`ocr` object); unknown or malformed values keep the
     /// defaults, like every other restored setting.
     pub fn apply_pref(&mut self, v: &serde_json::Value) {
-        if let Some(l) = v["language"].as_str().filter(|l| LANGUAGES.iter().any(|x| x.0 == *l)) {
+        if let Some(l) = v["language"].as_str().filter(|l| pdfcraft_engine::ocr::known_language(l)) {
             self.language = l.to_string();
         }
         if let Some(e) = v["engine"].as_str() {
@@ -312,7 +312,7 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
             _ => {}
         }
     }
-    if let Some(l) = fields.text("language").filter(|l| LANGUAGES.iter().any(|x| x.0 == *l)) {
+    if let Some(l) = fields.text("language").filter(|l| pdfcraft_engine::ocr::known_language(l)) {
         d.language = l.to_string();
     }
     if let Some(e) = fields.text("engine") {
@@ -353,7 +353,16 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
     let reason = engine_unavailable_text(engine);
 
-    let languages = LANGUAGES.iter().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
+    // The current choice stays listed while Tesseract hasn't answered yet, rather than being
+    // replaced by the first one offered.
+    let mut offered = pdfcraft_engine::ocr::offered_languages();
+    if let Some(code) = fields.text("language")
+        && !offered.iter().any(|(c, _)| *c == code)
+        && let Some(known) = pdfcraft_ocr_language(code)
+    {
+        offered.push(known);
+    }
+    let languages = offered.iter().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
     let engine_names = |choice: EngineChoice| match choice {
         EngineChoice::Auto => tl!("Automatic"),
         EngineChoice::Ocrs => tl!("Built-in"),
@@ -573,6 +582,12 @@ impl PdfCraftApp {
         // the engine this run will use, not always the built-in one
         let mut settings = self.ocr_draft.settings();
         if pdfcraft_engine::ocr::engine_unavailable_reason(settings.engine).is_some() {
+            // Tesseract still answering its first `--list-langs` (a new copy can take a while,
+            // the system scanning it): look again shortly rather than set the page aside for good.
+            if pdfcraft_engine::ocr::engine_probe_running() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                return;
+            }
             self.await_ocr_models(&scan);
             return;
         }
@@ -1626,4 +1641,10 @@ mod tests {
         assert!(app.ocr_verify.open, "the review opens, to accept as an editable document");
         assert_eq!(app.ocr_verify.phase, crate::workflows::ocr_verify::Phase::ReviewReady);
     }
+}
+
+/// A language PdfCraft knows by `code`, with its English name, from the full list Tesseract may
+/// offer.
+fn pdfcraft_ocr_language(code: &str) -> Option<(&'static str, &'static str)> {
+    pdfcraft_engine::ocr::offered_languages_all().iter().copied().find(|(c, _)| *c == code)
 }

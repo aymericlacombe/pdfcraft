@@ -2261,6 +2261,11 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
             .collect();
         let edit = app.views[index].selection_marks_edit(edits, head);
         app.views[index].session.pending_edit = edit;
+        // Erase is one gesture, like placing an image: editing is back on after it, with the
+        // cover an added item to move or resize.
+        if made_by == QuickTool::Erase {
+            app.quick_tool = QuickTool::EditText;
+        }
     }
     match image_action {
         Some(crate::edit_text_ui::ImageAction::Replace(page, index)) => app.replace_page_image_dialog(page, index),
