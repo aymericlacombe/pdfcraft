@@ -47,14 +47,16 @@ impl AreaMarkResult {
             }
             // Across pages: a mark on each page it covers, once all are read; refused when one of
             // them could not be read, rather than leave it unmarked.
-            Self::Text { made_by, page } => match session.tool_marks(made_by, true, Some(page), made_by == QuickTool::Redact, info, geo) {
-                ToolMarks::Marks(marks, head) => {
-                    session.clear_selection();
-                    session.pending_marks = Some((made_by, marks, head));
+            Self::Text { made_by, page } => {
+                match session.tool_marks(made_by, true, Some(page), matches!(made_by, QuickTool::Redact | QuickTool::Erase), info, geo) {
+                    ToolMarks::Marks(marks, head) => {
+                        session.clear_selection();
+                        session.pending_marks = Some((made_by, marks, head));
+                    }
+                    ToolMarks::Unreadable => session.redaction_refused = true,
+                    ToolMarks::None => {}
                 }
-                ToolMarks::Unreadable => session.redaction_refused = true,
-                ToolMarks::None => {}
-            },
+            }
         }
     }
 }
@@ -119,7 +121,7 @@ impl CanvasTool for AreaMarkTool<'_> {
                 ToolAction::Claimed => *self.gesture = AreaMarkGesture::Text { page: placed.page },
                 // A double click selects a word whole: Redact ends the selection at once; Highlight follows
                 // up through `page_after_text`.
-                ToolAction::Done if self.made_by == QuickTool::Redact => {
+                ToolAction::Done if matches!(self.made_by, QuickTool::Redact | QuickTool::Erase) => {
                     *self.finished = Some(AreaMarkResult::Text { made_by: self.made_by, page: placed.page });
                 }
                 _ => {}
@@ -143,7 +145,7 @@ impl CanvasTool for AreaMarkTool<'_> {
         match std::mem::take(self.gesture) {
             AreaMarkGesture::Text { page } => {
                 self.select.release(pointer, cx);
-                if self.made_by == QuickTool::Redact {
+                if matches!(self.made_by, QuickTool::Redact | QuickTool::Erase) {
                     *self.finished = Some(AreaMarkResult::Text { made_by: self.made_by, page });
                 }
             }

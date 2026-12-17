@@ -123,6 +123,7 @@ impl crate::PdfCraftApp {
                 crate::QuickTool::Crop => "crop".to_string(),
                 crate::QuickTool::EnhanceCamera => "enhance-camera".to_string(),
                 crate::QuickTool::Redact => "redact".to_string(),
+                crate::QuickTool::Erase => "erase".to_string(),
                 crate::QuickTool::AddText => "add-text".to_string(),
                 crate::QuickTool::EditText => "edit-text".to_string(),
                 crate::QuickTool::Link => "link".to_string(),

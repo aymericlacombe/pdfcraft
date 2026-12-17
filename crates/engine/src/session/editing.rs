@@ -72,6 +72,78 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
                 Edit::Batch { label: label.to_owned(), edits }
             }
         }
+        // Erase: each area covered by an added picture of one pixel in the paper's colour around
+        // it (an item that can then be moved, resized or deleted like any added image), and the
+        // recognised (invisible) text lying wholly inside it deleted, so search and later edits
+        // don't find what no longer shows. A redaction would remove the scan's pixels too, but it
+        // can't rewrite a JPEG scan and drops the whole picture instead.
+        Edit::EraseArea { page, quads } => {
+            let Some(page_info) = info.pages.get(page).filter(|_| !quads.is_empty()) else {
+                return Some(Edit::EraseArea { page, quads });
+            };
+            let blocks = editor.text_blocks(page).map(|b| b.to_vec()).unwrap_or_default();
+            // The lines of recognised (invisible) text, by index: only those are taken out.
+            let hidden: Vec<usize> = blocks.iter().filter(|b| b.invisible).flat_map(|b| b.rows.iter().flatten().copied()).collect();
+            let lines = if hidden.is_empty() {
+                Vec::new()
+            } else {
+                guard(|| pdfcraft_edit::text::text_lines(&editor.cos, page)).ok().and_then(Result::ok).unwrap_or_default()
+            };
+            let mut areas: Vec<[f64; 4]> = Vec::new();
+            let mut covers: Vec<Edit> = Vec::new();
+            for q in &quads {
+                let (xs, ys) = ([q[0], q[2], q[4], q[6]], [q[1], q[3], q[5], q[7]]);
+                let lo = |v: [f64; 4]| v.iter().copied().fold(f64::INFINITY, f64::min);
+                let hi = |v: [f64; 4]| v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let rect = [lo(xs), lo(ys), hi(xs), hi(ys)];
+                if !rect.iter().all(|v| v.is_finite()) || rect[2] <= rect[0] || rect[3] <= rect[1] {
+                    continue;
+                }
+                let paper = guard(|| scan_colours::paper_around(&editor.cos, page_info, page, rect)).ok().flatten().unwrap_or([1.0; 3]);
+                let pixel = paper.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+                let Ok(png) = crate::export::encode_png(1, 1, &[pixel[0], pixel[1], pixel[2], 255]) else { continue };
+                let view = [[rect[0], rect[1]], [rect[2], rect[1]], [rect[0], rect[3]], [rect[2], rect[3]]]
+                    .map(|[x, y]| page_info.user_to_view(x as f32, y as f32));
+                // Added items are placed in display space: the page as shown, y up.
+                let vx = view.map(|v| f64::from(v[0]));
+                let vy = view.map(|v| f64::from(page_info.height) - f64::from(v[1]));
+                covers.push(Edit::AddImage {
+                    page,
+                    rect: Some([lo(vx), lo(vy), hi(vx), hi(vy)]),
+                    name: "erased.png".to_owned(),
+                    bytes: Arc::new(png),
+                });
+                areas.push(rect);
+            }
+            if covers.is_empty() {
+                return Some(Edit::EraseArea { page, quads });
+            }
+            // A recognised word goes with the area its box's centre falls in; a line keeps its
+            // other words. Last line first, so taking one out doesn't renumber the next.
+            let covered = |w: &[f64; 4]| {
+                let (x, y) = ((w[0] + w[2]) / 2.0, (w[1] + w[3]) / 2.0);
+                areas.iter().any(|r| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3])
+            };
+            let mut taken: Vec<(usize, String)> = Vec::new();
+            for &i in &hidden {
+                let Some(line) = lines.get(i) else { continue };
+                let words: Vec<&str> = line.text.split_whitespace().collect();
+                let kept: Vec<&str> = if words.len() == line.ink.len() {
+                    words.iter().zip(&line.ink).filter(|(_, w)| !covered(w)).map(|(t, _)| *t).collect()
+                } else if covered(&line.rect) {
+                    Vec::new()
+                } else {
+                    continue;
+                };
+                if kept.len() < words.len() && !taken.iter().any(|(j, _)| *j == i) {
+                    taken.push((i, kept.join(" ")));
+                }
+            }
+            taken.sort_unstable_by_key(|t| std::cmp::Reverse(t.0));
+            let mut edits: Vec<Edit> = taken.into_iter().map(|(line, text)| Edit::EditTextLine { page, line, text }).collect();
+            edits.extend(covers);
+            Edit::Batch { label: "Erase".to_owned(), edits }
+        }
         other => other,
     })
 }

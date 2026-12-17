@@ -11,6 +11,19 @@ use crate::comments::{DEFAULT_AUTHOR, parse_color};
 use crate::{Args, Automation, Result, ToolError, failed};
 
 impl Automation {
+    /// `page_erase`: cover an area in the paper's colour, removing what it covers.
+    pub(crate) fn page_erase(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let info = &self.doc(a)?.info.pages[page];
+        let r: Vec<f64> = a.get("rect").and_then(Value::as_array).map(|x| x.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+        let r = <[f64; 4]>::try_from(r).map_err(|_| ToolError::InvalidArgs("rect must be 4 numbers".into()))?;
+        if r[2] <= r[0] || r[3] <= r[1] {
+            return Err(ToolError::InvalidArgs("rect must have x1 > x0 and y1 > y0".into()));
+        }
+        let q = info.view_rect_to_quad([r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]);
+        self.apply(a, Edit::EraseArea { page, quads: vec![q] })
+    }
+
     pub(crate) fn redact_mark(&mut self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
         let (id, n) = (doc.id, doc.info.pages.len());

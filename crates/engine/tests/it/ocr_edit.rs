@@ -873,3 +873,19 @@ fn moving_a_recognised_line_lifts_it_from_the_scan() {
     s.undo(id).unwrap();
     assert_eq!(scan_and_drawn(&s, id), (vec!["John Smith".to_owned()], Vec::new()), "one undo step");
 }
+
+/// Erase over a recognised word: the paper colour covers it, its recognised text goes (the rest
+/// of the line keeps its own), and one Undo brings both back.
+#[test]
+fn erasing_a_recognised_word_covers_it_and_drops_its_text() {
+    let (mut s, id) = scanned_strokes(vec![scanned_word("John", 42.0, 66.0, 42.0, 18.0), scanned_word("Smith", 70.0, 98.0, 42.0, 18.0)], 2, 3);
+    let quad = pdfcraft_engine::rect_quad([69.0, 38.0, 100.0, 62.0]);
+    s.apply(id, Edit::EraseArea { page: 0, quads: vec![quad] }).unwrap();
+    let text: Vec<String> = s.get(id).unwrap().text_blocks(0).into_iter().map(|b| b.text).collect();
+    assert_eq!(text, ["John"], "Smith's recognised text is gone, John's stays");
+    assert!(paper_between(&s, id, 72, 96) > 0.9, "Smith's place shows paper");
+    assert!(paper_between(&s, id, 44, 64) < 0.9, "John is still the scan's ink");
+    s.undo(id).unwrap();
+    let text: Vec<String> = s.get(id).unwrap().text_blocks(0).into_iter().map(|b| b.text).collect();
+    assert_eq!(text, ["John Smith"], "one undo step");
+}

@@ -344,6 +344,7 @@ impl Edit {
             Edit::ReplaceImage { .. } => Label::of("Replace image"),
             Edit::PasteContent { .. } | Edit::PasteObjects { .. } => Label::of("Paste"),
             Edit::ApplyRedactions { .. } => Label::of("Apply redactions"),
+            Edit::EraseArea { .. } => Label::of("Erase"),
             Edit::ClearRedactions => Label::of("Remove redaction marks"),
             Edit::RemoveHidden { .. } => Label::of("Remove hidden information"),
             Edit::ImportData { name, .. } => Label::with("Import {name}", name.as_str()),

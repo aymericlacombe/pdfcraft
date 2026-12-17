@@ -2242,7 +2242,9 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
         let edits: Vec<pdfcraft_engine::Edit> = marks
             .into_iter()
             .map(|(page, quads)| {
-                if made_by == QuickTool::Comment(comments::CommentTool::Highlight) {
+                if made_by == QuickTool::Erase {
+                    pdfcraft_engine::Edit::EraseArea { page, quads }
+                } else if made_by == QuickTool::Comment(comments::CommentTool::Highlight) {
                     // An area highlight: a highlight over the box.
                     let style = app.comment_prefs.style(comments::CommentTool::Highlight);
                     pdfcraft_engine::Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {

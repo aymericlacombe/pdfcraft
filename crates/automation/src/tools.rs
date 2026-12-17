@@ -744,6 +744,17 @@ pub fn tools() -> Vec<ToolDef> {
         )
         .destructive()
         .with(schema(json!({ "doc": doc(), "pages": pages("whose marks to apply (default: all)") }), &["doc"])),
+        t(
+            "page_erase",
+            "Erase an area",
+            "Cover rect [x0, y0, x1, y1] (points from the top-left of the displayed page) on page in the paper colour around it, and remove for good what it covers: text (also OCR text over a scan) and the covered part of images and drawings, as a redaction in that colour does; comments, links and fields over it go too. Refused on a page with redaction marks not yet applied (apply or clear them first). Undoable.",
+        )
+        .cmd("edit.erase")
+        .destructive()
+        .with(schema(
+            json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 } }),
+            &["doc", "page", "rect"],
+        )),
         t("redact_clear", "Remove redaction marks", "Remove every redaction mark without applying it. Undoable.")
             .destructive()
             .with(schema(json!({ "doc": doc() }), &["doc"])),

@@ -657,6 +657,14 @@ pub enum Edit {
     },
     /// Remove redaction marks without applying them.
     ClearRedactions,
+    /// Edit a PDF ▸ Erase: each area of `quads` (user space) is covered in the paper colour
+    /// around it, by an added one-pixel picture (an item to move, resize or delete later), and
+    /// recognised text lying wholly inside it is deleted. What it covers stays in the file under
+    /// the cover: this hides, it doesn't redact.
+    EraseArea {
+        page: usize,
+        quads: Vec<[f64; 8]>,
+    },
     /// Edit a PDF ▸ Link: a new link over `rect` (user space).
     AddLink {
         page: usize,

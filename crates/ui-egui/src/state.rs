@@ -74,6 +74,9 @@ pub enum QuickTool {
     Field(prepare::FieldTool),
     /// Redact text and images (drag across text or draw a box).
     Redact,
+    /// Edit a PDF ▸ Erase: drag across text or draw a box, and it is covered in the paper's
+    /// colour, what it covered removed.
+    Erase,
     /// Edit a PDF ▸ Add content ▸ Text.
     AddText,
     /// Edit a PDF ▸ Edit text: click a line of existing text to edit it.

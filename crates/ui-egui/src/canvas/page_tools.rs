@@ -222,7 +222,7 @@ pub(crate) fn tool_selects_text(tool: QuickTool, preparing: bool) -> bool {
     match tool {
         QuickTool::Comment(t) => t.markup().is_some() || t == comments::CommentTool::ReplaceText,
         QuickTool::Select => !preparing,
-        QuickTool::Redact | QuickTool::ColumnSelect => true,
+        QuickTool::Redact | QuickTool::Erase | QuickTool::ColumnSelect => true,
         QuickTool::Hand
         | QuickTool::Measure(_)
         | QuickTool::Crop
@@ -304,7 +304,7 @@ pub(crate) fn page_tool<'a>(
         QuickTool::Select if cx.preparing => {
             Arm::Area(Box::new(PrepareTool::new(None, cx.can_modify, cx.form, &mut session.prepare, &session.placed, cx.info, xforms)))
         }
-        QuickTool::Select | QuickTool::ColumnSelect | QuickTool::Comment(_) | QuickTool::Redact => {
+        QuickTool::Select | QuickTool::ColumnSelect | QuickTool::Comment(_) | QuickTool::Redact | QuickTool::Erase => {
             let texts: &'a DocTexts<'a> = texts_slot.insert(DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes));
             let picks = PickSlots::new(&mut session.pending_pick, &mut session.picked_image, &mut session.actions_dismissed);
             let select = select_tool(&cx, &mut session.text, texts, picks, xforms, &mut session.select_dragged).cap_clicks(tool != QuickTool::Select);
@@ -319,7 +319,7 @@ pub(crate) fn page_tool<'a>(
             };
             match tool {
                 QuickTool::ColumnSelect => Arm::Select(select.column(true)),
-                QuickTool::Redact => {
+                QuickTool::Redact | QuickTool::Erase => {
                     let (drag, gesture) = (&mut session.box_drag, &mut session.mark_gesture);
                     Arm::Area(Box::new(AreaMarkTool::new(tool, select, drag, gesture, cx.pages, cx.rotation, cx.info, over_text, area_mark)))
                 }

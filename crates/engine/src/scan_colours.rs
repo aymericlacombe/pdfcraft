@@ -41,9 +41,21 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
     if !b.invisible {
         return None;
     }
+    look_at(cos, info, page, b.rect, b.size)
+}
+
+/// The paper colour around `rect` (user space) on `page`: what an area erased there is covered
+/// in. `None` when the page can't be read.
+pub(crate) fn paper_around(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, rect: [f64; 4]) -> Option<[f64; 3]> {
+    look_at(cos, info, page, rect, 0.0).map(|l| l.paper)
+}
+
+/// The look of what `rect` (user space) holds on `page`, its text `size` points (0: unknown,
+/// never bold).
+fn look_at(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, rect: [f64; 4], size: f64) -> Option<ScanLook> {
     // The word's box in view space (points, y down).
-    let corners = [[b.rect[0], b.rect[1]], [b.rect[2], b.rect[1]], [b.rect[0], b.rect[3]], [b.rect[2], b.rect[3]]]
-        .map(|[x, y]| info.user_to_view(x as f32, y as f32));
+    let corners =
+        [[rect[0], rect[1]], [rect[2], rect[1]], [rect[0], rect[3]], [rect[2], rect[3]]].map(|[x, y]| info.user_to_view(x as f32, y as f32));
     let (x0, x1) = corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, z), c| (a.min(c[0]), z.max(c[0])));
     let (y0, y1) = corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, z), c| (a.min(c[1]), z.max(c[1])));
     let word = [x0, y0, x1, y1];
@@ -115,7 +127,7 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
     let bold = contrast >= 0.25
         && stem_width(&word_rows, (luma(&paper) + luma(&ink)) / 2.0).is_some_and(|px| {
             let points = px / f64::from(scale);
-            b.size > 0.0 && points / b.size > BOLD_STEM && points / b.size < SOLID_STEM
+            size > 0.0 && points / size > BOLD_STEM && points / size < SOLID_STEM
         });
     let fill = (contrast >= 0.25).then(|| ink_fill(&word_rows, (luma(&paper) + luma(&ink)) / 2.0)).flatten();
     Some(ScanLook { paper, ink, bold, fill })

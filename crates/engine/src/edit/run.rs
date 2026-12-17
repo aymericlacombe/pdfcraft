@@ -118,6 +118,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::RemoveMarks { .. }
         | Edit::AddField { .. }
         | Edit::ApplyRedactions { .. }
+        | Edit::EraseArea { .. }
         | Edit::AddText { .. }
         | Edit::AddImage { .. }
         | Edit::UpdateContent { .. }
@@ -1075,6 +1076,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::ClearRedactions => {
             pdfcraft_redact::clear_marks(doc, None)?;
+        }
+        // Turned into its covers before it runs: it only gets here with no area to cover.
+        Edit::EraseArea { .. } => {
+            return Err(EditError::Invalid("there is no area to erase on that page".into()));
         }
         Edit::AddLink { page, rect, action, style } => {
             pdfcraft_annot::links::add(doc, *page, *rect, action, style)?;

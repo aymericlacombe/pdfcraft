@@ -847,6 +847,12 @@ impl PdfCraftApp {
                 self.reveal_tools();
             }
             "edit.image" => self.add_image_dialog(),
+            "edit.erase" => {
+                self.quick_tool = crate::QuickTool::Erase;
+                self.left = crate::LeftPanel::Tool("edit");
+                self.reveal_tools();
+                self.notify_tr("Drag a box, or across text, to erase it: it is covered in the paper's colour");
+            }
             "edit.link" => {
                 self.quick_tool = crate::QuickTool::Link;
                 self.notify_tr("Drag a rectangle to create a link; double-click a link to edit it");

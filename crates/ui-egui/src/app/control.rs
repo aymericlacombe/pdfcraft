@@ -400,6 +400,7 @@ impl PdfCraftApp {
                     "crop" => QuickTool::Crop,
                     "enhance-camera" => QuickTool::EnhanceCamera,
                     "redact" => QuickTool::Redact,
+                    "erase" => QuickTool::Erase,
                     "add-text" => QuickTool::AddText,
                     "edit-text" => QuickTool::EditText,
                     "link" => QuickTool::Link,
