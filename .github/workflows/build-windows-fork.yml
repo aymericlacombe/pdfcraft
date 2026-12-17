@@ -44,6 +44,10 @@ jobs:
           repository: storytold/craft-i18n
           ref: ${{ steps.i18n.outputs.rev }}
           path: craft-i18n
+      - name: Add this fork's French strings
+        shell: bash
+        # Strings only this fork has (craft-i18n doesn't know them); appended, never replacing.
+        run: cat pdfcraft/fork-i18n/fr.tsv >> craft-i18n/locales/fr/pdfcraft.tsv
       - name: Build
         working-directory: pdfcraft
         run: cargo build --release --locked -p pdfcraft
